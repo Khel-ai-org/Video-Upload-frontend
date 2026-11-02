@@ -170,10 +170,14 @@
       // url + tag back onto the row.
       // =====================================================================
 
-      const token = () => localStorage.getItem("token") || "";
+      // TEST: riding on Association's own cookie session (set at localhost:3000
+      // login) instead of this file:// origin's own "token" localStorage key,
+      // which only index.html ever wrote — and index.html isn't the app's
+      // entry point anymore, so that token was going stale with nothing left
+      // to refresh it. Every call using this now also needs credentials:
+      // "include" for the cookie to actually be attached.
       const authJson = () => ({
         "Content-Type": "application/json",
-        Authorization: `Bearer ${token()}`,
       });
       const scoringHeaders = {
         "Content-Type": "application/json",
@@ -284,13 +288,33 @@
         select.value = chosen;
       }
 
-      async function findActiveScoringMatch() {
-        const res = await fetch(`${SCORING_API_BASE_URL}/api/v1/matches`, {
-          headers: scoringHeaders,
-        });
-        if (!res.ok) throw new Error(`scoring /matches HTTP ${res.status}`);
+      // The endpoint paginates (10/page by default) and the match that's
+      // actually most recently updated can land on any page — picking "the
+      // most recent" from page 1 alone silently prefers a stale match over a
+      // genuinely live one sitting further back. Walk every page instead.
+      async function fetchAllScoringMatches() {
+        const all = [];
+        let page = 1;
+        const MAX_PAGES = 50; // safety net, not a silent truncation: logged if hit
+        while (page <= MAX_PAGES) {
+          const res = await fetch(
+            `${SCORING_API_BASE_URL}/api/v1/matches?page=${page}&per_page=100`,
+            { headers: scoringHeaders },
+          );
+          if (!res.ok) throw new Error(`scoring /matches HTTP ${res.status}`);
+          const payload = await res.json();
+          all.push(...(payload.matches || []));
+          if (!payload.pagination || !payload.pagination.has_next) break;
+          page++;
+        }
+        if (page > MAX_PAGES) {
+          log(`/matches has more than ${MAX_PAGES} pages — stopped early, list may be incomplete`, true);
+        }
+        return all;
+      }
 
-        const live = rankLiveMatches((await res.json()).matches || []);
+      async function findActiveScoringMatch() {
+        const live = rankLiveMatches(await fetchAllScoringMatches());
         if (live.length === 0) return null;
         renderMatchOptions(live);
 
@@ -333,14 +357,17 @@
           /* malformed cache is not fatal — fall through to the lookup */
         }
 
-        const tRes = await fetch(`${API_BASE_URL}/tournaments`, { headers: authJson() });
+        const tRes = await fetch(`${API_BASE_URL}/tournaments`, {
+          headers: authJson(),
+          credentials: "include",
+        });
         if (!tRes.ok) throw new Error(`/tournaments HTTP ${tRes.status}`);
         const tournaments = await tRes.json();
 
         for (const tournament of tournaments || []) {
           const mRes = await fetch(
             `${API_BASE_URL}/matches/tournament/${tournament.id}`,
-            { headers: authJson() },
+            { headers: authJson(), credentials: "include" },
           );
           if (!mRes.ok) continue;
           const matches = await mRes.json();
@@ -360,9 +387,15 @@
       // ---------------------------------------------------------------------
       async function ensureSession(totalSize) {
         if (state.sessionId) return state.sessionId;
+        // TEST: riding on Association's own cookie session instead of the
+        // stale localStorage Bearer token (file:// origin's "token" key is
+        // never refreshed now that index.html isn't the app's entry point).
+        // Remove the Authorization header + add credentials: "include" to
+        // see whether the backend accepts a file:// origin's cookie auth.
         const res = await fetch(`${API_BASE_URL}/upload/session`, {
           method: "POST",
-          headers: authJson(),
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ totalSize, match_id: state.storageMatchId }),
         });
         if (!res.ok) throw new Error(`/upload/session HTTP ${res.status}`);
@@ -375,6 +408,7 @@
         const res = await fetch(`${API_BASE_URL}/upload/files`, {
           method: "POST",
           headers: authJson(),
+          credentials: "include",
           body: JSON.stringify({
             files: [
               { sessionId, relativePath: file.name, size: file.size, s3Key },
@@ -389,6 +423,7 @@
         const res = await fetch(`${API_BASE_URL}/upload/part`, {
           method: "POST",
           headers: authJson(),
+          credentials: "include",
           body: JSON.stringify({ fileId, partNumber, etag, size }),
         });
         if (!res.ok) throw new Error(`/upload/part ${partNumber} HTTP ${res.status}`);
@@ -398,6 +433,7 @@
         const res = await fetch(`${API_BASE_URL}/upload/complete`, {
           method: "POST",
           headers: authJson(),
+          credentials: "include",
           body: JSON.stringify({ fileId }),
         });
         if (!res.ok) throw new Error(`/upload/complete HTTP ${res.status}`);
@@ -409,6 +445,7 @@
         const initRes = await fetch(`${API_BASE_URL}/upload/init`, {
           method: "POST",
           headers: authJson(),
+          credentials: "include",
           body: JSON.stringify({ fileId, type: file.type }),
         });
         if (!initRes.ok) throw new Error(`/upload/init HTTP ${initRes.status}`);
@@ -418,6 +455,7 @@
           const signRes = await fetch(`${API_BASE_URL}/upload/sign`, {
             method: "POST",
             headers: authJson(),
+            credentials: "include",
             body: JSON.stringify({ fileId, partNumber: "1" }),
           });
           if (!signRes.ok) throw new Error(`/upload/sign HTTP ${signRes.status}`);
@@ -440,6 +478,7 @@
         const batchRes = await fetch(`${API_BASE_URL}/upload/batch-sign`, {
           method: "POST",
           headers: authJson(),
+          credentials: "include",
           body: JSON.stringify({ fileId, partNumbers }),
         });
         if (!batchRes.ok) throw new Error(`/upload/batch-sign HTTP ${batchRes.status}`);
@@ -1001,11 +1040,11 @@
       };
 
       (async function init() {
-        if (!token()) {
-          setStatus("Not signed in", "err");
-          warn("No auth token found — sign in first.");
-          return;
-        }
+        // No local token check anymore — auth now rides on Association's own
+        // cookie session (credentials: "include" on every call above), which
+        // this page has no way to inspect client-side. A missing/invalid
+        // session now just surfaces as 401s on the real requests, same as
+        // any other auth failure.
         const settings = await window.electron.getSettings();
         state.pullsRoot = settings.pullsRoot || null;
         state.pinnedMatchId = settings.pinnedMatchId || null;

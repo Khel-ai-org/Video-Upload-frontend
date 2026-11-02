@@ -356,6 +356,11 @@ function buildAppMenu() {
       accelerator: 'CmdOrCtrl+Shift+W',
       click: () => openWatcherWindow(),
     },
+    {
+      label: 'Toggle Developer Tools',
+      role: 'toggleDevTools',
+      accelerator: 'CmdOrCtrl+Alt+I',
+    },
   ];
 
   // macOS gives the first menu to the app itself and ignores a click on a
@@ -986,6 +991,37 @@ function writeSettings(patch) {
   fs.writeFileSync(SETTINGS_PATH, JSON.stringify(next, null, 2));
   return next;
 }
+
+// ---------------------------------------------------------------------------
+// Login token shared with the legacy pages.
+// The embedded Association site hands over the token it just got at login (its own cookie is
+// httpOnly, so scripts can't read it). It is kept here, on disk, so it survives a restart —
+// the Association cookie can still be valid on the next launch, which skips the login form.
+// preload.js copies it into each page's localStorage before the page's scripts run, so the
+// older pages that read localStorage.token (view-videos, dashboard, ...) always see the
+// current login instead of whatever the old login page last wrote.
+// ---------------------------------------------------------------------------
+const AUTH_PATH = path.join(app.getPath("userData"), "auth-token.json");
+let authToken = "";
+try {
+  authToken = JSON.parse(fs.readFileSync(AUTH_PATH, "utf-8"))?.token || "";
+} catch (_) {}
+
+ipcMain.handle("auth-token-set", async (_event, token) => {
+  authToken = typeof token === "string" ? token : "";
+  try {
+    if (authToken) fs.writeFileSync(AUTH_PATH, JSON.stringify({ token: authToken }), { mode: 0o600 });
+    else fs.rmSync(AUTH_PATH, { force: true });
+  } catch (e) {
+    console.error("Could not save auth token:", e.message);
+  }
+  return true;
+});
+
+// Synchronous so preload.js can have the token in place before any page script runs.
+ipcMain.on("auth-token-get", (event) => {
+  event.returnValue = authToken;
+});
 
 ipcMain.handle("get-settings", async () => readSettings());
 
