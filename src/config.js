@@ -1,9 +1,10 @@
 // API_BASE_URL = 'https://video-storage.crik.ai';
 API_BASE_URL = "http://localhost:5701";
 //SCORING_API_BASE_URL = 'http://localhost:5500';
-SCORING_API_BASE_URL = "https://reunion-crawlers-overjoyed.ngrok-free.dev";
-// SCORING_API_BASE_URL = 'http://localhost:5500';
-//API_BASE_URL = 'https://assoback.khel.ai';
+// SCORING_API_BASE_URL = "https://reunion-crawlers-overjoyed.ngrok-free.dev";
+// SCORING_API_BASE_URL = "https://dev-scoring-2.crik.ai";
+SCORING_API_BASE_URL = 'http://localhost:5500';
+// API_BASE_URL = 'https://assoback.khel.ai';
 CHUNK_SIZE = 500;
 
 // Durable, non-expiring base for playable video URLs — the bucket's public

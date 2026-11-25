@@ -170,19 +170,23 @@
       // url + tag back onto the row.
       // =====================================================================
 
-      // TEST: riding on Association's own cookie session (set at localhost:3000
-      // login) instead of this file:// origin's own "token" localStorage key,
-      // which only index.html ever wrote — and index.html isn't the app's
-      // entry point anymore, so that token was going stale with nothing left
-      // to refresh it. Every call using this now also needs credentials:
-      // "include" for the cookie to actually be attached.
+      // Association-API calls ride on Association's own cookie session (set at
+      // localhost:3000 login) — those fetches use credentials: "include".
+      //
+      // Scoring-API calls are different: scoring-backend's associationActor
+      // middleware (SCORING_SCOPING=enforce) only ever reads an
+      // "Authorization: Bearer <token>" header, never a cookie. preload.js
+      // keeps localStorage.token in sync with the token Association's login
+      // hands to window.electron.setAuthToken() — read it fresh on every call
+      // so a re-login updates it without needing a page reload.
       const authJson = () => ({
         "Content-Type": "application/json",
       });
-      const scoringHeaders = {
+      const scoringHeaders = () => ({
         "Content-Type": "application/json",
         "ngrok-skip-browser-warning": "true",
-      };
+        Authorization: `Bearer ${localStorage.getItem("token") || ""}`,
+      });
 
       const POLL_MS =
         typeof AUTO_POLL_INTERVAL_MS === "number" ? AUTO_POLL_INTERVAL_MS : 15000;
@@ -299,7 +303,7 @@
         while (page <= MAX_PAGES) {
           const res = await fetch(
             `${SCORING_API_BASE_URL}/api/v1/matches?page=${page}&per_page=100`,
-            { headers: scoringHeaders },
+            { headers: scoringHeaders() },
           );
           if (!res.ok) throw new Error(`scoring /matches HTTP ${res.status}`);
           const payload = await res.json();
@@ -524,7 +528,11 @@
 
         const res = await fetch(
           `${SCORING_API_BASE_URL}/api/v1/matches/${state.scoringMatch.matchId}/video-upload`,
-          { method: "POST", headers: scoringHeaders, body: JSON.stringify(body) },
+          {
+            method: "POST",
+            headers: scoringHeaders(),
+            body: JSON.stringify(body),
+          },
         );
         if (!res.ok) {
           const detail = await res.text().catch(() => "");
@@ -539,7 +547,7 @@
       async function fetchUploadStatus(matchId) {
         const res = await fetch(
           `${SCORING_API_BASE_URL}/api/v1/matches/${matchId}/video-upload/status`,
-          { headers: scoringHeaders },
+          { headers: scoringHeaders() },
         );
         if (!res.ok) throw new Error(`status HTTP ${res.status}`);
         return res.json();
