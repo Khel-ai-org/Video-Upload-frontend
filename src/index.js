@@ -24,6 +24,15 @@ const UploadState = {
 let uploadState = UploadState.IDLE;
 
 
+// Same flags `npm start` passes, so the installed Linux app behaves the same
+// when launched from the desktop menu (no chrome-sandbox setuid needed, no GPU
+// driver issues, X11 rather than Wayland).
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('no-sandbox');
+  app.commandLine.appendSwitch('disable-gpu');
+  app.commandLine.appendSwitch('ozone-platform', 'x11');
+}
+
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 if (require('electron-squirrel-startup')) {
   app.quit();
@@ -212,43 +221,70 @@ function isScoringRunning(port = 3001) {
   });
 }
 
+// Where a bundled Next server lives: in the installed app, extraResource puts
+// it next to app.asar (process.resourcesPath); in a dev checkout it is under
+// ./resources.
+function bundledServerDir(name) {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, name)
+    : path.join(__dirname, '..', 'resources', name);
+}
+
+// The builds were made on a Mac, so their bundled ffmpeg is a macOS binary.
+// Off macOS, point the server at the system one (FFMPEG_PATH/FFPROBE_PATH are
+// read by the build's video routes).
+function systemBinary(name) {
+  for (const dir of ['/usr/bin', '/usr/local/bin', '/snap/bin']) {
+    const p = path.join(dir, name);
+    if (fs.existsSync(p)) return p;
+  }
+  return name;
+}
+
+// Runs `node server.js` with Electron's own Node (ELECTRON_RUN_AS_NODE), so the
+// installed app does not depend on a `node` on PATH — a desktop launcher does
+// not see nvm. Spawned directly, without a shell, so kill() stops the server
+// itself rather than just a wrapping shell.
+function startBundledServer(dir, port) {
+  const env = { ...process.env, PORT: String(port), ELECTRON_RUN_AS_NODE: '1' };
+  if (process.platform !== 'darwin') {
+    env.FFMPEG_PATH = env.FFMPEG_PATH || systemBinary('ffmpeg');
+    env.FFPROBE_PATH = env.FFPROBE_PATH || systemBinary('ffprobe');
+  }
+  return spawn(process.execPath, ['server.js'], { cwd: dir, env, stdio: 'ignore' });
+}
+
+async function waitForPort(port) {
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 300));
+    if (await isScoringRunning(port)) return true;
+  }
+  return false;
+}
+
 async function ensureScoringServer() {
   const running = await isScoringRunning(3001);
   if (running) return true;
 
   console.log("🚀 Starting Scoring server on port 3001...");
-  
-  const embeddedPath = path.join(__dirname, '..', 'resources', 'scoring-build');
-  const siblingPath = path.join(__dirname, '..', '..', 'Scoring--frontend');
-  
-  let targetPath = null;
-  let cmd = 'node';
-  let args = ['server.js'];
-  
-  if (fs.existsSync(path.join(embeddedPath, 'server.js'))) {
-    targetPath = embeddedPath;
-    cmd = 'node';
-    args = ['server.js'];
-  } else if (fs.existsSync(siblingPath)) {
-    targetPath = siblingPath;
-    cmd = './node_modules/.bin/next';
-    args = ['start', '-p', '3001'];
-  }
 
-  if (targetPath) {
-    scoringProcess = spawn(cmd, args, {
-      cwd: targetPath,
+  const embeddedPath = bundledServerDir('scoring-build');
+  const siblingPath = path.join(__dirname, '..', '..', 'Scoring--frontend');
+
+  if (fs.existsSync(path.join(embeddedPath, 'server.js'))) {
+    scoringProcess = startBundledServer(embeddedPath, 3001);
+  } else if (fs.existsSync(siblingPath)) {
+    scoringProcess = spawn('./node_modules/.bin/next', ['start', '-p', '3001'], {
+      cwd: siblingPath,
       shell: true,
       env: { ...process.env, PORT: '3001' },
       stdio: 'ignore'
     });
-
-    for (let i = 0; i < 30; i++) {
-      await new Promise(r => setTimeout(r, 300));
-      if (await isScoringRunning(3001)) return true;
-    }
+  } else {
+    console.error(`Scoring build not found at ${embeddedPath}`);
+    return false;
   }
-  return false;
+  return waitForPort(3001);
 }
 
 let associationProcess = null;
@@ -259,37 +295,23 @@ async function ensureAssociationServer() {
 
   console.log(`🚀 Starting Association server on port ${ASSOCIATION_PORT}...`);
 
-  const embeddedPath = path.join(__dirname, '..', 'resources', 'association-build');
+  const embeddedPath = bundledServerDir('association-build');
   const siblingPath = path.join(__dirname, '..', '..', 'Association-Frontend');
 
-  let targetPath = null;
-  let cmd = 'node';
-  let args = ['server.js'];
-
   if (fs.existsSync(path.join(embeddedPath, 'server.js'))) {
-    targetPath = embeddedPath;
-    cmd = 'node';
-    args = ['server.js'];
+    associationProcess = startBundledServer(embeddedPath, ASSOCIATION_PORT);
   } else if (fs.existsSync(siblingPath)) {
-    targetPath = siblingPath;
-    cmd = './node_modules/.bin/next';
-    args = ['start', '-p', String(ASSOCIATION_PORT)];
-  }
-
-  if (targetPath) {
-    associationProcess = spawn(cmd, args, {
-      cwd: targetPath,
+    associationProcess = spawn('./node_modules/.bin/next', ['start', '-p', String(ASSOCIATION_PORT)], {
+      cwd: siblingPath,
       shell: true,
       env: { ...process.env, PORT: String(ASSOCIATION_PORT) },
       stdio: 'ignore'
     });
-
-    for (let i = 0; i < 30; i++) {
-      await new Promise(r => setTimeout(r, 300));
-      if (await isScoringRunning(ASSOCIATION_PORT)) return true;
-    }
+  } else {
+    console.error(`Association build not found at ${embeddedPath}`);
+    return false;
   }
-  return false;
+  return waitForPort(ASSOCIATION_PORT);
 }
 
 async function openScoringWindow() {
@@ -356,12 +378,17 @@ function buildAppMenu() {
       accelerator: 'CmdOrCtrl+Shift+W',
       click: () => openWatcherWindow(),
     },
-    {
+  ];
+
+  // Only shown in development (`npm start`). In the packaged app DevTools stay
+  // reachable through Ctrl+Shift+I — see the before-input-event hook below.
+  if (!app.isPackaged) {
+    items.push({
       label: 'Toggle Developer Tools',
       role: 'toggleDevTools',
       accelerator: 'CmdOrCtrl+Alt+I',
-    },
-  ];
+    });
+  }
 
   // macOS gives the first menu to the app itself and ignores a click on a
   // top-level item, so there the two live in a submenu instead.
@@ -377,6 +404,21 @@ function buildAppMenu() {
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
+// Ctrl+Shift+I (Cmd+Alt+I on macOS) toggles DevTools in every window, with or
+// without a menu bar — the login screen has no menu at all, and the packaged
+// app's menu has no DevTools item.
+app.on('browser-window-created', (_event, win) => {
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.key.toLowerCase() !== 'i') return;
+    const hit = process.platform === 'darwin'
+      ? input.meta && input.alt
+      : input.control && input.shift;
+    if (!hit) return;
+    event.preventDefault();
+    win.webContents.toggleDevTools();
+  });
+});
+
 app.whenReady().then(() => {
   buildAppMenu();
   createWindow();
@@ -1041,6 +1083,37 @@ ipcMain.handle("pick-pulls-folder", async () => {
 // different things: "missing" (the camera never wrote that file) and "empty"
 // (a zero-byte file, i.e. the recording is still being flushed and uploading it
 // now would store a corrupt object).
+function statOrNull(p) {
+  try {
+    return fs.statSync(p);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+// "…/mp4/cam1.mp4" -> the one file in "…/mp4/" whose name contains "cam1" as a
+// token (e.g. "M3I11_…_cam1_20260921_….mp4"). Returns null if the expected name
+// isn't a camN name, or if zero or several files match.
+function findCameraFile(expectedPath) {
+  const dir = path.dirname(expectedPath);
+  const ext = path.extname(expectedPath).toLowerCase();
+  const m = /^(cam\d+)$/i.exec(path.basename(expectedPath, path.extname(expectedPath)));
+  if (!m) return null;
+
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const token = new RegExp(`(^|[^a-z0-9])${m[1]}(?!\\d)`, "i");
+  const hits = names.filter(
+    (n) => !n.startsWith(".") && path.extname(n).toLowerCase() === ext && token.test(n),
+  );
+  return hits.length === 1 ? path.join(dir, hits[0]) : null;
+}
+
 ipcMain.handle("probe-videos", async (_event, payload) => {
   const root = payload && payload.root;
   const relativePaths = (payload && payload.relativePaths) || [];
@@ -1054,16 +1127,48 @@ ipcMain.handle("probe-videos", async (_event, payload) => {
   return relativePaths.map((relativePath) => {
     try {
       const normalised = String(relativePath).replace(/\\/g, "/");
-      const full = path.resolve(resolvedRoot, normalised);
+      const fullPath = path.resolve(resolvedRoot, normalised);
 
       // The paths come from an HTTP response, so treat them as untrusted: a
       // "../.." in video_id must not let this read outside the pulls root.
-      if (full !== resolvedRoot && !full.startsWith(resolvedRoot + path.sep)) {
+      if (fullPath !== resolvedRoot && !fullPath.startsWith(resolvedRoot + path.sep)) {
         return { relativePath, status: "outside-root" };
       }
 
-      const stat = fs.statSync(full);
-      if (!stat.isFile()) return { relativePath, status: "missing" };
+      let full = fullPath;
+      let stat = statOrNull(full);
+      // The watcher names cameras "cam1.mp4", but the cameras write e.g.
+      // "M3I11_..._cam1_20260921_....mp4". Fall back to a file in the same
+      // folder with the same extension whose name has "cam1" as a token —
+      // not followed by another digit, so cam1 never grabs cam10/cam11.
+      if (!stat || !stat.isFile()) {
+        const alt = findCameraFile(full);
+        if (alt) {
+          full = alt;
+          stat = statOrNull(full);
+        }
+      }
+      // The operator selects the match folder itself (pull/match_01), and the
+      // watcher — watching that same folder — prefixes its name to every path
+      // ("match_01/ball_0024/mp4/cam1.mp4"). Joined as-is that would be
+      // ".../match_01/match_01/ball_0024". Retry without the leading segment
+      // when it is the selected folder's own name.
+      const segments = normalised.split("/").filter(Boolean);
+      if ((!stat || !stat.isFile()) && segments.length > 1 && segments[0] === path.basename(resolvedRoot)) {
+        const stripped = path.resolve(resolvedRoot, segments.slice(1).join("/"));
+        if (stripped.startsWith(resolvedRoot + path.sep)) {
+          full = stripped;
+          stat = statOrNull(full);
+          if (!stat || !stat.isFile()) {
+            const alt = findCameraFile(full);
+            if (alt) {
+              full = alt;
+              stat = statOrNull(full);
+            }
+          }
+        }
+      }
+      if (!stat || !stat.isFile()) return { relativePath, status: "missing" };
       if (stat.size === 0) return { relativePath, status: "empty" };
 
       return {
@@ -1392,16 +1497,17 @@ function startWatcher(options, sender) {
   const root = opts.root || readSettings().pullsRoot;
   if (!root) return { ...watcherStatus(), error: 'Set the pulls folder first' };
 
-  // Both URLs are derived from one host, the way the desktop GUI does it: the
-  // scoring frontend takes the ball, the backend takes the same payload.
-  // Scoring (with /api/video_data) runs on 3001 — port 3000 is Association's,
-  // which has no such route.
+  // Only the scoring frontend takes the ball. Scoring (with /api/video_data)
+  // runs on 3001 — port 3000 is Association's, which has no such route.
+  // --secondary-api is passed empty on purpose: leaving it out makes the binary
+  // fall back to its baked-in default (192.168.30.143:5500), whereas an empty
+  // value disables the backend call.
   const host = opts.host || readSettings().watcherHost || '127.0.0.1';
   const args = [
     '--no-gui',
     root,
     '--api', `http://${host}:3001/api/video_data`,
-    '--secondary-api', `http://${host}:5500/video_data`,
+    '--secondary-api', '',
   ];
   if (opts.interval) args.push('--interval', String(opts.interval));
 
@@ -1449,6 +1555,9 @@ app.on('before-quit', () => {
   stopWatcher();
   if (scoringProcess) {
     try { scoringProcess.kill(); } catch (e) {}
+  }
+  if (associationProcess) {
+    try { associationProcess.kill(); } catch (e) {}
   }
 });
 

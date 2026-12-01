@@ -121,10 +121,13 @@
       // selected entry's cameras become the view buttons.
       // =====================================================================
       const token = () => localStorage.getItem("token") || "";
-      const scoringHeaders = {
+      // Scoring only accepts "Authorization: Bearer <token>". A function, so
+      // each call reads the current token rather than the one at page load.
+      const scoringHeaders = () => ({
         "Content-Type": "application/json",
         "ngrok-skip-browser-warning": "true",
-      };
+        Authorization: `Bearer ${token()}`,
+      });
 
       const state = {
         matchId: null,
@@ -192,7 +195,7 @@
       // ---------------------------------------------------------------------
       async function loadMatches() {
         const res = await fetch(`${SCORING_API_BASE_URL}/api/v1/matches`, {
-          headers: scoringHeaders,
+          headers: scoringHeaders(),
         });
         if (!res.ok) throw new Error(`scoring /matches HTTP ${res.status}`);
         const matches = (await res.json()).matches || [];
@@ -219,7 +222,7 @@
       async function loadRows(matchId) {
         const res = await fetch(
           `${SCORING_API_BASE_URL}/api/v1/matches/${matchId}/video-upload/status`,
-          { headers: scoringHeaders },
+          { headers: scoringHeaders() },
         );
         if (!res.ok) throw new Error(`status HTTP ${res.status}`);
         const payload = await res.json();

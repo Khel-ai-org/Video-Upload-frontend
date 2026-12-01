@@ -1,10 +1,10 @@
 // API_BASE_URL = 'https://video-storage.crik.ai';
-API_BASE_URL = "http://localhost:5701";
+// API_BASE_URL = "http://localhost:5701";
 //SCORING_API_BASE_URL = 'http://localhost:5500';
 // SCORING_API_BASE_URL = "https://reunion-crawlers-overjoyed.ngrok-free.dev";
-// SCORING_API_BASE_URL = "https://dev-scoring-2.crik.ai";
-SCORING_API_BASE_URL = 'http://localhost:5500';
-// API_BASE_URL = 'https://assoback.khel.ai';
+ SCORING_API_BASE_URL = "https://dev-scoring-2.crik.ai";
+// SCORING_API_BASE_URL = 'http://localhost:5500';
+ API_BASE_URL = 'https://assoback.khel.ai';
 CHUNK_SIZE = 500;
 
 // Durable, non-expiring base for playable video URLs — the bucket's public
@@ -21,5 +21,5 @@ VIDEO_PUBLIC_BASE_URL = '';
 // ball_videos rows and walks the pulls folder for footage scoring has no row
 // for. Ten minutes — a scan now reads the whole disk tree, and footage is
 // uploaded in ball-folder batches rather than raced file by file.
-AUTO_POLL_INTERVAL_MS = 600000;
+AUTO_POLL_INTERVAL_MS = 30000;
 ``
