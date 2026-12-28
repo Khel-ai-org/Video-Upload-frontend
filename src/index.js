@@ -1362,6 +1362,9 @@ ipcMain.handle("preview-video", async (_event, payload) => {
 // working unchanged for rigs that use it.
 // ---------------------------------------------------------------------------
 const WATCHER_BIN = 'cricket-watcher';
+// On macOS it is a folder with the executable inside: a onefile build unpacks and is
+// re-scanned on every start, and balls landing in those seconds are ignored as old.
+const WATCHER_PATH = process.platform === 'darwin' ? path.join(WATCHER_BIN, WATCHER_BIN) : WATCHER_BIN;
 
 let watcherProc = null;
 
@@ -1372,8 +1375,8 @@ function watcherBinaryPath() {
   const configured = readSettings().watcherBinary;
   const candidates = [
     configured,
-    path.join(process.resourcesPath || '', WATCHER_BIN),
-    path.join(__dirname, '..', 'resources', WATCHER_BIN),
+    path.join(process.resourcesPath || '', WATCHER_PATH),
+    path.join(__dirname, '..', 'resources', process.platform === 'darwin' ? 'mac' : '', WATCHER_PATH),
   ];
 
   for (const candidate of candidates) {

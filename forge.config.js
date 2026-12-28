@@ -35,12 +35,15 @@ module.exports = {
     executableName: EXECUTABLE,
     ignore: [
       /^\/resources($|\/)/,
+      /^\/watcher($|\/)/,
+      /^\/test($|\/)/,
       /^\/\.git($|\/)/,
       /^\/out($|\/)/,
       /^\/\.vscode($|\/)/,
     ],
     extraResource: [
-      'resources/cricket-watcher',
+      // The watcher is a native binary; watcher/build-mac.sh builds the macOS one.
+      process.platform === 'darwin' ? 'resources/mac/cricket-watcher' : 'resources/cricket-watcher',
       'resources/scoring-build',
       'resources/association-build',
     ],

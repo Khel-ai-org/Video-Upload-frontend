@@ -159,6 +159,7 @@
     </main>
 
     <script src="config.js"></script>
+    <script src="watcher-upload.js"></script>
     <script>
       // =====================================================================
       // Auto uploader.
@@ -170,18 +171,11 @@
       // url + tag back onto the row.
       // =====================================================================
 
-      // Association-API calls ride on Association's own cookie session (set at
-      // localhost:3000 login) — those fetches use credentials: "include".
-      //
-      // Scoring-API calls are different: scoring-backend's associationActor
-      // middleware (SCORING_SCOPING=enforce) only ever reads an
+      // Every call goes to scoring, which only ever reads an
       // "Authorization: Bearer <token>" header, never a cookie. preload.js
       // keeps localStorage.token in sync with the token Association's login
       // hands to window.electron.setAuthToken() — read it fresh on every call
       // so a re-login updates it without needing a page reload.
-      const authJson = () => ({
-        "Content-Type": "application/json",
-      });
       const scoringHeaders = () => ({
         "Content-Type": "application/json",
         "ngrok-skip-browser-warning": "true",
@@ -203,8 +197,6 @@
         rows: [],
         pinnedMatchId: null,
         scoringMatch: null,
-        storageMatchId: null,
-        sessionId: null,
         // key -> row of the cameras table. Survives polls so a camera that has
         // already uploaded is never re-uploaded within a session.
         cameras: new Map(),
@@ -348,199 +340,6 @@
         return live[0];
       }
 
-      // The upload side keys objects by its own match id, so the scoring match
-      // has to be mapped across. The fast path is the match already selected in
-      // this app; otherwise walk the tournaments for the linked row.
-      async function resolveStorageMatchId(scoringMatchId) {
-        try {
-          const selected = JSON.parse(localStorage.getItem("selectedMatch") || "null");
-          if (selected && String(selected.scoring_match_id) === String(scoringMatchId)) {
-            return selected.id;
-          }
-        } catch (e) {
-          /* malformed cache is not fatal — fall through to the lookup */
-        }
-
-        const tRes = await fetch(`${API_BASE_URL}/tournaments`, {
-          headers: authJson(),
-          credentials: "include",
-        });
-        if (!tRes.ok) throw new Error(`/tournaments HTTP ${tRes.status}`);
-        const tournaments = await tRes.json();
-
-        for (const tournament of tournaments || []) {
-          const mRes = await fetch(
-            `${API_BASE_URL}/matches/tournament/${tournament.id}`,
-            { headers: authJson(), credentials: "include" },
-          );
-          if (!mRes.ok) continue;
-          const matches = await mRes.json();
-          const hit = (matches || []).find(
-            (m) => String(m.scoring_match_id) === String(scoringMatchId),
-          );
-          if (hit) {
-            localStorage.setItem("selectedMatch", JSON.stringify(hit));
-            return hit.id;
-          }
-        }
-        return null;
-      }
-
-      // ---------------------------------------------------------------------
-      // Upload primitives — same storage contract the manual dashboard uses.
-      // ---------------------------------------------------------------------
-      async function ensureSession(totalSize) {
-        if (state.sessionId) return state.sessionId;
-        // TEST: riding on Association's own cookie session instead of the
-        // stale localStorage Bearer token (file:// origin's "token" key is
-        // never refreshed now that index.html isn't the app's entry point).
-        // Remove the Authorization header + add credentials: "include" to
-        // see whether the backend accepts a file:// origin's cookie auth.
-        const res = await fetch(`${API_BASE_URL}/upload/session`, {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ totalSize, match_id: state.storageMatchId }),
-        });
-        if (!res.ok) throw new Error(`/upload/session HTTP ${res.status}`);
-        state.sessionId = (await res.json()).id;
-        return state.sessionId;
-      }
-
-      async function registerFile(file, s3Key) {
-        const sessionId = await ensureSession(file.size);
-        const res = await fetch(`${API_BASE_URL}/upload/files`, {
-          method: "POST",
-          headers: authJson(),
-          credentials: "include",
-          body: JSON.stringify({
-            files: [
-              { sessionId, relativePath: file.name, size: file.size, s3Key },
-            ],
-          }),
-        });
-        if (!res.ok) throw new Error(`/upload/files HTTP ${res.status}`);
-        return (await res.json()).files[0].fileId;
-      }
-
-      async function savePart(fileId, partNumber, etag, size) {
-        const res = await fetch(`${API_BASE_URL}/upload/part`, {
-          method: "POST",
-          headers: authJson(),
-          credentials: "include",
-          body: JSON.stringify({ fileId, partNumber, etag, size }),
-        });
-        if (!res.ok) throw new Error(`/upload/part ${partNumber} HTTP ${res.status}`);
-      }
-
-      async function completeUpload(fileId) {
-        const res = await fetch(`${API_BASE_URL}/upload/complete`, {
-          method: "POST",
-          headers: authJson(),
-          credentials: "include",
-          body: JSON.stringify({ fileId }),
-        });
-        if (!res.ok) throw new Error(`/upload/complete HTTP ${res.status}`);
-      }
-
-      // Uploads the file whole: one object per camera file, chunked only
-      // because S3 requires it above the part limit.
-      async function uploadWholeFile(fileId, file) {
-        const initRes = await fetch(`${API_BASE_URL}/upload/init`, {
-          method: "POST",
-          headers: authJson(),
-          credentials: "include",
-          body: JSON.stringify({ fileId, type: file.type }),
-        });
-        if (!initRes.ok) throw new Error(`/upload/init HTTP ${initRes.status}`);
-        const { totalParts } = await initRes.json();
-
-        if (totalParts == 1) {
-          const signRes = await fetch(`${API_BASE_URL}/upload/sign`, {
-            method: "POST",
-            headers: authJson(),
-            credentials: "include",
-            body: JSON.stringify({ fileId, partNumber: "1" }),
-          });
-          if (!signRes.ok) throw new Error(`/upload/sign HTTP ${signRes.status}`);
-          const { url } = await signRes.json();
-
-          const etag = await window.electron.uploadChunk({
-            presignedUrl: url,
-            filePath: file.path,
-            start: 0,
-            end: file.size,
-            partNumber: 1,
-            type: file.type,
-          });
-          await savePart(fileId, 1, etag, file.size);
-          await completeUpload(fileId);
-          return;
-        }
-
-        const partNumbers = Array.from({ length: totalParts }, (_, i) => i + 1);
-        const batchRes = await fetch(`${API_BASE_URL}/upload/batch-sign`, {
-          method: "POST",
-          headers: authJson(),
-          credentials: "include",
-          body: JSON.stringify({ fileId, partNumbers }),
-        });
-        if (!batchRes.ok) throw new Error(`/upload/batch-sign HTTP ${batchRes.status}`);
-        const signed = await batchRes.json();
-
-        const chunk = CHUNK_SIZE * 1024 * 1024;
-        const parts = [];
-        // Sequential per file: the parts of one recording are large, and
-        // several files are already uploading side by side.
-        for (const partNumber of partNumbers) {
-          const start = (partNumber - 1) * chunk;
-          const end = Math.min(start + chunk, file.size);
-          const etag = await window.electron.uploadChunk({
-            presignedUrl: signed[partNumber - 1].url,
-            filePath: file.path,
-            start,
-            end,
-            partNumber,
-            type: file.type,
-          });
-          parts.push({ partNumber, etag, size: end - start });
-        }
-
-        for (const part of parts) {
-          await savePart(fileId, part.partNumber, part.etag, part.size);
-        }
-        await completeUpload(fileId);
-      }
-
-      // ---------------------------------------------------------------------
-      // Write-back: s3 key, durable url and tag onto the ball_videos row.
-      // ---------------------------------------------------------------------
-      async function writeBack(entry, s3Key) {
-        const body = {
-          ball_video_id: entry.ballVideoId,
-          camera: entry.camera,
-          relative_path: entry.relativePath,
-          s3_key: s3Key,
-          tag: entry.tag,
-        };
-        const url = durableUrl(s3Key);
-        if (url) body.url = url;
-
-        const res = await fetch(
-          `${SCORING_API_BASE_URL}/api/v1/matches/${state.scoringMatch.matchId}/video-upload`,
-          {
-            method: "POST",
-            headers: scoringHeaders(),
-            body: JSON.stringify(body),
-          },
-        );
-        if (!res.ok) {
-          const detail = await res.text().catch(() => "");
-          throw new Error(`write-back HTTP ${res.status}${detail ? `: ${detail}` : ""}`);
-        }
-        return res.json().catch(() => ({}));
-      }
-
       // ---------------------------------------------------------------------
       // Roster
       // ---------------------------------------------------------------------
@@ -605,10 +404,8 @@
         state.rows = payload.data || [];
         const pending = [];
         const seen = new Set();
-        // The upload match is the local side of the link and is the same for
-        // every row; the scoring match is preferred off the row itself, in
-        // case the endpoint ever returns rows from more than one match.
-        const storageMatchId = state.storageMatchId;
+        // The match is preferred off the row itself, in case the endpoint ever
+        // returns rows from more than one match.
         const fallbackMatchId = state.scoringMatch ? state.scoringMatch.matchId : null;
 
         for (const row of payload.data || []) {
@@ -619,7 +416,6 @@
           // with the entry rather than being re-derived at render time.
           const dbFields = {
             scoringMatchId,
-            storageMatchId,
             innings: row.innings,
             overNumber: row.over_number,
             deliveryType: row.delivery_type,
@@ -816,7 +612,6 @@
           <div><span>Ground</span><strong>${m.groundName || "—"}</strong></div>
           <div><span>Score</span><strong>${m.currentScore || "—"}</strong></div>
           <div><span>Scoring match</span><strong>${m.matchId}</strong></div>
-          <div><span>Upload match</span><strong>${state.storageMatchId || "unlinked"}</strong></div>
           <div><span>Pulls folder</span><strong>${state.pullsRoot || "not set"}</strong></div>`;
       }
 
@@ -836,25 +631,20 @@
             return;
           }
 
-          // A new match means a new upload session and a clean slate.
+          // A new match means a clean slate.
           if (!state.scoringMatch || state.scoringMatch.matchId !== match.matchId) {
             state.cameras.clear();
             state.rows = [];
-            state.sessionId = null;
-            state.storageMatchId = null;
             log(`Live match: ${match.homeTeam} vs ${match.awayTeam} (${match.matchId})`);
           }
           state.scoringMatch = match;
 
-          if (!state.storageMatchId) {
-            state.storageMatchId = await resolveStorageMatchId(match.matchId);
-          }
           renderMatch();
 
           // The ball list comes from scoring, not from disk, so it is read
           // and shown before any of the local preconditions can bail out:
           // selecting a match must list its balls even when the pulls folder
-          // is unset or the match is not linked yet.
+          // is unset.
           const payload = await fetchUploadStatus(match.matchId);
           const pending = buildRoster(payload);
           render();
@@ -864,17 +654,6 @@
             "live",
           );
 
-          // Not linked is no longer a blocker: the S3 key is built from
-          // scoring's match uuid, so the footage has a home either way. The
-          // link only decides which upload-system match the session is booked
-          // against, so say so and carry on uploading.
-          if (!state.storageMatchId) {
-            warn(
-              "This scoring match is not linked to a match in the upload system. " +
-                "Uploading anyway — the files are stored under the scoring match id. " +
-                "Link it on the Matches screen to book them against an upload match.",
-            );
-          }
           if (!state.pullsRoot) {
             setStatus("Pulls folder not set", "err");
             warn('Pick the folder the watcher writes into, using "Pulls folder…" above.');
@@ -955,25 +734,6 @@
         }
       }
 
-      // One folder per match, the watcher's path kept intact inside it:
-      //
-      //   video_id  2112E/ball_041/pull_20260818_160737/cam_1.mp4
-      //   S3 key    matches/<scoring match uuid>/2112E/ball_041/pull_.../cam_1.mp4
-      //
-      // The prefix is scoring's match uuid — the id ball_videos.match_id is a
-      // FK to — not the upload system's, so a key names the match its row
-      // actually belongs to and is readable straight off the key without
-      // walking /tournaments to resolve it. Match folder names are never
-      // reused, so this is about grouping a match's footage in one place to
-      // browse, lifecycle and delete as a unit, not about uniqueness.
-      function s3KeyFor(matchId, relativePath) {
-        const tail = String(relativePath)
-          .replace(/\\/g, "/")
-          .replace(/^\.?\/+/, "")
-          .trim();
-        return matchId ? `matches/${matchId}/${tail}` : tail;
-      }
-
       async function uploadOne(entry, file) {
         const key = entry.key;
         state.inFlight.add(key);
@@ -984,11 +744,14 @@
 
         try {
           mark("uploading", "uploading…");
-          const s3Key = s3KeyFor(entry.scoringMatchId, entry.relativePath);
-
-          const fileId = await registerFile(file, s3Key);
-          await uploadWholeFile(fileId, file);
-          await writeBack(entry, s3Key);
+          await uploadCamera({
+            baseUrl: SCORING_API_BASE_URL,
+            headers: scoringHeaders(),
+            entry,
+            file,
+            putFile: window.electron.uploadChunk,
+            urlFor: durableUrl,
+          });
 
           mark("uploaded", entry.tag ? `tag ${entry.tag}` : "done");
           log(`Uploaded ${entry.relativePath} -> ball_video ${entry.ballVideoId}/${entry.camera}`);
@@ -1048,11 +811,8 @@
       };
 
       (async function init() {
-        // No local token check anymore — auth now rides on Association's own
-        // cookie session (credentials: "include" on every call above), which
-        // this page has no way to inspect client-side. A missing/invalid
-        // session now just surfaces as 401s on the real requests, same as
-        // any other auth failure.
+        // No token check here: a missing or expired login surfaces as a 401 on
+        // the real requests, same as any other auth failure.
         const settings = await window.electron.getSettings();
         state.pullsRoot = settings.pullsRoot || null;
         state.pinnedMatchId = settings.pinnedMatchId || null;
