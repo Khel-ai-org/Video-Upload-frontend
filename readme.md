@@ -72,6 +72,36 @@ npm install
 npm start
 ```
 
+### macOS setup (Apple Silicon)
+
+To only use the app, install the `.dmg` from someone who has built it. To run or build it from source:
+
+1. Install Node.js (built with v22) and run `npm install`.
+2. Get these folders from a teammate and put them in `resources/`. They are not in git, and the app cannot open its screens without them:
+   * `resources/scoring-build` – scoring screens
+   * `resources/association-build` – login and home screens
+   * `resources/mac` – the macOS watcher, or build it yourself with `sh watcher/build.sh` (needs Python 3)
+3. Run `npm start`, or `npm run make` to create a `.dmg` in `out/make`.
+
+The app is not signed. If macOS blocks it, allow it in **System Settings → Privacy & Security → Open Anyway**.
+
+### Uploading ball videos
+
+1. Log in and open the match on the scoring screen (**Go → Use Scoring**).
+2. Open **Go → Watcher**, choose the pulls folder and click **Start watching**. Do this before new balls arrive: folders that already exist are ignored.
+3. Open **Go → Auto Upload** and keep it open. Nothing uploads while it is closed.
+4. For each new ball folder, click its number under **Pulls**, choose the runs and press **Save Changes**. The videos upload once the ball is tagged.
+
+Keep all ball folders in one place, either directly in the pulls folder or inside a match folder, not both. Otherwise the watcher misses some.
+
+Auto Upload uses scoring-backend (`SCORING_API_BASE_URL` in `src/config.js`) and needs its `/video-upload/init` route. Playing a video from **View videos** and the older manual upload pages still use `API_BASE_URL`.
+
+### Tests
+
+```bash
+npm test
+```
+
 ---
 
 ## 🔒 Security Notes

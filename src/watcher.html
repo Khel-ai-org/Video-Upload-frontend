@@ -41,7 +41,7 @@
       button.primary:hover:not(:disabled) { background: #4162b0; }
       button.stop { background: #c14b4b; border-color: #c14b4b; color: #fff; }
       button.stop:hover:not(:disabled) { background: #a94141; }
-      input {
+      input, select {
         font: inherit; padding: 7px 9px; border-radius: 7px;
         border: 1px solid #cdd2db; background: #fff;
       }
@@ -107,6 +107,11 @@
       <h1 id="headline">Stopped</h1>
       <div class="spacer"></div>
       <button id="folder-btn" title="The pulls folder the cameras write into">Pulls folder…</button>
+      <select id="video-folder" title="Which videos of each ball to send and upload">
+        <option value="mp4">mp4 – full clip</option>
+        <option value="rpi">rpi – short clip</option>
+        <option value="auto">Auto-detect</option>
+      </select>
       <input id="host" placeholder="Scoring IP" size="14" title="Machine running scoring" />
       <button id="toggle-btn" class="primary">Start watching</button>
     </header>
@@ -237,6 +242,7 @@
         el("toggle-btn").className = state.running ? "stop" : "primary";
         el("host").disabled = state.running;
         el("folder-btn").disabled = state.running;
+        el("video-folder").disabled = state.running;
 
         const host = el("host").value.trim() || "127.0.0.1";
         el("k-root").textContent = state.root || "not set";
@@ -329,6 +335,7 @@
           const status = await window.electron.startWatcher({
             root: state.root,
             host: el("host").value.trim() || undefined,
+            videoFolder: el("video-folder").value,
           });
 
           if (status.error) {
@@ -360,11 +367,13 @@
         const settings = await window.electron.getSettings();
         state.root = settings.pullsRoot || null;
         el("host").value = settings.watcherHost || "127.0.0.1";
+        el("video-folder").value = settings.videoFolder || "mp4";
 
         // The process lives in the main process, so it can already be running
         // from before this window was opened.
         const status = await window.electron.watcherStatus();
         state.running = status.running;
+        el("video-folder").hidden = !status.canPickVideoFolder;
         if (status.running) {
           el("k-pid").textContent = status.pid ? `pid ${status.pid}` : "running";
           note("— already watching; output continues below —");
