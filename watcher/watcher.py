@@ -3,7 +3,7 @@
 Polls a pulls folder (or a single match folder) and POSTs each new ball's camera
 paths to scoring. Reconstructed from the Linux resources/cricket-watcher binary,
 whose source is not in this repo. Detection rules and output match it; src/watcher.html
-parses the printed lines, so keep their wording. Build with watcher/build-mac.sh.
+parses the printed lines, so keep their wording. Build with watcher/build.sh.
 """
 import argparse
 import json
@@ -21,6 +21,9 @@ DEFAULT_API_URL = "http://127.0.0.1:3001/api/video_data"
 VALID_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi"}
 ZCAM_SUBFOLDERS = ("mp4", "MP4", "mkv", "MKV")
 
+# Set by --subfolder: take videos only from this folder of each ball. None = detect the layout.
+only_subfolder = None
+
 
 def parse_args():
     p = argparse.ArgumentParser(description="Cricket Ball Footage Folder Watcher")
@@ -29,6 +32,7 @@ def parse_args():
     p.add_argument("-a", "--api", default=DEFAULT_API_URL, help="Primary API URL")
     p.add_argument("-s", "--secondary-api", default="", help="Secondary API URL (default: none)")
     p.add_argument("-i", "--interval", type=float, default=1.5, help="Scan interval in seconds")
+    p.add_argument("--subfolder", help="Only use this folder inside each ball, e.g. mp4 or rpi (default: detect)")
     p.add_argument("--include-old", action="store_true", help="Include pre-existing files on startup")
     p.add_argument("--no-gui", action="store_true", help="Accepted for compatibility; there is no GUI")
     return p.parse_args()
@@ -71,9 +75,19 @@ def get_video_files_in_dir(search_dir):
         return []
 
 
+def find_only_subfolder(ball_path):
+    try:
+        subs = [d for d in list_subdirs(ball_path) if d.lower() == only_subfolder.lower()]
+    except OSError:
+        return ""
+    return next((d for d in subs if get_video_files_in_dir(os.path.join(ball_path, d))), "")
+
+
 def is_ball_folder(folder_path):
     if not os.path.isdir(folder_path):
         return False
+    if only_subfolder:
+        return bool(find_only_subfolder(folder_path))
     try:
         if any(get_video_files_in_dir(os.path.join(folder_path, d)) for d in list_subdirs(folder_path)):
             return True
@@ -111,7 +125,12 @@ def find_camera_file(files, n):
 def inspect_ball_folder(match_name, ball_name, ball_path):
     if not os.path.isdir(ball_path):
         return None
-    subfolder, is_emergent = find_video_subfolder(ball_path)
+    if only_subfolder:
+        subfolder, is_emergent = find_only_subfolder(ball_path), False
+        if not subfolder:
+            return None
+    else:
+        subfolder, is_emergent = find_video_subfolder(ball_path)
     files = get_video_files_in_dir(os.path.join(ball_path, subfolder))
     if not files:
         return None
@@ -154,7 +173,7 @@ def process_match_directory(match_name, match_path, is_baseline=False):
     except OSError:
         return []
     # Emergent rigs: only the latest ball is live. The baseline still indexes all of them.
-    if balls and not is_baseline and is_emergent_match(match_path):
+    if balls and not is_baseline and not only_subfolder and is_emergent_match(match_path):
         balls = balls[-1:]
     found = (inspect_ball_folder(match_name, b, os.path.join(match_path, b)) for b in balls)
     return [info for info in found if info]
@@ -185,11 +204,13 @@ def report_ball(info, payload):
 
 
 def main():
+    global only_subfolder
     # Finder-launched apps have no locale set, and the output is not ASCII.
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
 
     args = parse_args()
+    only_subfolder = args.subfolder
     watch_path = args.path_opt or args.path
     if not watch_path:
         sys.exit("Error: A target folder path is required.")
@@ -204,6 +225,7 @@ def main():
     print(f"Watching Directory : {GREEN}{watch_path}{RESET}")
     print(f"Primary API        : {GREEN}{args.api}{RESET}")
     print(f"Secondary API      : {GREEN}{args.secondary_api}{RESET}")
+    print(f"Video Folder       : {GREEN}{only_subfolder or 'auto-detect'}{RESET}")
     print(f"Polling Interval   : {GREEN}{args.interval}s{RESET}")
     old = "NO (--include-old)" if args.include_old else "YES (Only new activity triggered)"
     print(f"Ignore Old Files   : {GREEN}{old}{RESET}")

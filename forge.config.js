@@ -29,6 +29,14 @@ exec "$HERE/${EXECUTABLE}.bin" --no-sandbox --disable-gpu --ozone-platform=x11 "
   );
 }
 
+// The watcher is a native binary; watcher/build.sh builds it for this machine.
+// Without a build, Linux falls back to the original one, which has no mp4/rpi choice.
+function watcherResource() {
+  if (process.platform === 'darwin') return 'resources/mac/cricket-watcher';
+  const built = 'resources/linux/cricket-watcher';
+  return fs.existsSync(path.join(__dirname, built)) ? built : 'resources/cricket-watcher';
+}
+
 module.exports = {
   packagerConfig: {
     name: EXECUTABLE,
@@ -42,8 +50,7 @@ module.exports = {
       /^\/\.vscode($|\/)/,
     ],
     extraResource: [
-      // The watcher is a native binary; watcher/build-mac.sh builds the macOS one.
-      process.platform === 'darwin' ? 'resources/mac/cricket-watcher' : 'resources/cricket-watcher',
+      watcherResource(),
       'resources/scoring-build',
       'resources/association-build',
     ],

@@ -80,7 +80,7 @@ To only use the app, install the `.dmg` from someone who has built it. To run or
 2. Get these folders from a teammate and put them in `resources/`. They are not in git, and the app cannot open its screens without them:
    * `resources/scoring-build` – scoring screens
    * `resources/association-build` – login and home screens
-   * `resources/mac` – the macOS watcher, or build it yourself with `sh watcher/build-mac.sh` (needs Python 3)
+   * `resources/mac` – the macOS watcher, or build it yourself with `sh watcher/build.sh` (needs Python 3)
 3. Run `npm start`, or `npm run make` to create a `.dmg` in `out/make`.
 
 The app is not signed. If macOS blocks it, allow it in **System Settings → Privacy & Security → Open Anyway**.

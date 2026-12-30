@@ -1362,9 +1362,11 @@ ipcMain.handle("preview-video", async (_event, payload) => {
 // working unchanged for rigs that use it.
 // ---------------------------------------------------------------------------
 const WATCHER_BIN = 'cricket-watcher';
-// On macOS it is a folder with the executable inside: a onefile build unpacks and is
-// re-scanned on every start, and balls landing in those seconds are ignored as old.
-const WATCHER_PATH = process.platform === 'darwin' ? path.join(WATCHER_BIN, WATCHER_BIN) : WATCHER_BIN;
+// watcher/watcher.py is built as a folder with the executable inside: a onefile build
+// unpacks on every start, and balls landing in those seconds are ignored as old.
+const WATCHER_PATH = path.join(WATCHER_BIN, WATCHER_BIN);
+
+const VIDEO_FOLDERS = ['mp4', 'rpi', 'auto'];
 
 let watcherProc = null;
 
@@ -1376,19 +1378,27 @@ function watcherBinaryPath() {
   const candidates = [
     configured,
     path.join(process.resourcesPath || '', WATCHER_PATH),
-    path.join(__dirname, '..', 'resources', process.platform === 'darwin' ? 'mac' : '', WATCHER_PATH),
+    path.join(__dirname, '..', 'resources', process.platform === 'darwin' ? 'mac' : 'linux', WATCHER_PATH),
+    // The original single-file Linux watcher.
+    path.join(process.resourcesPath || '', WATCHER_BIN),
+    path.join(__dirname, '..', 'resources', WATCHER_BIN),
   ];
 
   for (const candidate of candidates) {
     if (!candidate) continue;
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
+      if (fs.statSync(candidate).isFile()) return candidate;
     } catch (err) {
       /* try the next one */
     }
   }
   return null;
+}
+
+// Only watcher/watcher.py understands --subfolder; the original Linux binary does not.
+function canPickVideoFolder(binary) {
+  return !!binary && binary.endsWith(path.sep + WATCHER_PATH);
 }
 
 // The frozen watcher block-buffers stdout when it is piped (and ignores
@@ -1457,10 +1467,12 @@ function pipeWatcherOutput(stream, isError) {
 }
 
 function watcherStatus() {
+  const binary = watcherBinaryPath();
   return {
     running: !!watcherProc,
     pid: watcherProc ? watcherProc.pid : null,
-    binary: watcherBinaryPath(),
+    binary,
+    canPickVideoFolder: canPickVideoFolder(binary),
   };
 }
 
@@ -1514,7 +1526,11 @@ function startWatcher(options, sender) {
   ];
   if (opts.interval) args.push('--interval', String(opts.interval));
 
-  writeSettings({ watcherHost: host });
+  // 'auto' leaves the choice to the watcher's own layout detection.
+  const videoFolder = VIDEO_FOLDERS.includes(opts.videoFolder) ? opts.videoFolder : 'mp4';
+  if (canPickVideoFolder(binary) && videoFolder !== 'auto') args.push('--subfolder', videoFolder);
+
+  writeSettings({ watcherHost: host, videoFolder });
 
   try {
     watcherProc = spawnWatcher(binary, args);
